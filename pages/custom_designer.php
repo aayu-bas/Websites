@@ -37,69 +37,239 @@ $productTypes = [
 $errors = [];
 $success = '';
 
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isLoggedIn()) {
+
     if (!verifyCSRFToken($_POST[CSRF_TOKEN_NAME] ?? '')) {
+
         $errors[] = 'Invalid request. Please try again.';
+
     } else {
-        $productType = $_POST['product_type'] ?? '';
-        $color = $_POST['color'] ?? '';
-        $size = $_POST['size'] ?? '';
-        $quantity = max(1, intval($_POST['quantity'] ?? 1));
-        $budget = floatval($_POST['budget'] ?? 0);
-        $notes = sanitize($_POST['notes'] ?? '');
 
-        if (empty($productType)) $errors[] = 'Please select a product type.';
-        if (empty($color)) $errors[] = 'Please select a color.';
-        if (empty($size)) $errors[] = 'Please select a size.';
-        if ($budget <= 0) $errors[] = 'Please enter a valid budget.';
+        $userId = (int)getCurrentUserId();
 
-        $referenceImage = null;
-        if (isset($_FILES['reference_image']) && $_FILES['reference_image']['error'] === UPLOAD_ERR_OK) {
-            $upload = uploadImage($_FILES['reference_image'], CUSTOM_IMAGE_PATH, 'custom_');
-            if ($upload['success']) {
-                $referenceImage = $upload['filename'];
+        // EDIT OR DELETE EXISTING REQUEST
+        if (isset($_POST['edit_request']) || isset($_POST['delete_request'])) {
+
+            $requestId = (int)($_POST['request_id'] ?? 0);
+
+            // Check ownership, status and 24-hour limit
+            $sql = "SELECT * FROM custom_crochet_requests
+                    WHERE request_id = $requestId
+                    AND user_id = $userId";
+
+            $result = mysqli_query($conn, $sql);
+            $request = $result ? mysqli_fetch_assoc($result) : null;
+
+            if (!$request) {
+
+                $errors[] = 'Request not found.';
+
+            } elseif ($request['status'] !== 'pending') {
+
+                $errors[] = 'This request can no longer be modified.';
+
+            } elseif (
+                strtotime($request['created_at']) < time() - 86400 ||
+                strtotime($request['created_at']) > time()
+            ) {
+
+                $errors[] = 'The 24-hour editing period has expired.';
+
             } else {
-                $errors[] = $upload['error'];
+
+                // DELETE REQUEST
+                if (isset($_POST['delete_request'])) {
+
+                    $sql = "DELETE FROM custom_crochet_requests
+                            WHERE request_id = $requestId
+                            AND user_id = $userId
+                            AND status = 'pending'";
+
+                    if (mysqli_query($conn, $sql) &&
+                        mysqli_affected_rows($conn) > 0) {
+
+                        if (!empty($request['reference_image'])) {
+
+                            $filePath = rtrim(CUSTOM_IMAGE_PATH, '/\\')
+                                . DIRECTORY_SEPARATOR
+                                . basename($request['reference_image']);
+
+                            if (file_exists($filePath)) {
+                                unlink($filePath);
+                            }
+                        }
+
+                        $success = 'Your custom request has been deleted!';
+
+                    } else {
+                        $errors[] = 'Failed to delete request.';
+                    }
+
+                }
+
+                // UPDATE REQUEST
+                elseif (isset($_POST['edit_request'])) {
+
+                    $productType = $_POST['product_type'] ?? '';
+                    $color = $_POST['color'] ?? '';
+                    $size = $_POST['size'] ?? '';
+                    $quantity = max(1, (int)($_POST['quantity'] ?? 1));
+                    $budget = (float)($_POST['budget'] ?? 0);
+                    $notes = sanitize($_POST['notes'] ?? '');
+
+                    if (empty($productType) || empty($color) ||
+                        empty($size) || $budget <= 0) {
+
+                        $errors[] = 'Please complete all required fields.';
+
+                    } else {
+
+                        $productType = mysqli_real_escape_string($conn, $productType);
+                        $color = mysqli_real_escape_string($conn, $color);
+                        $size = mysqli_real_escape_string($conn, $size);
+                        $notes = mysqli_real_escape_string($conn, $notes);
+
+                        // Keep old image unless a new one is uploaded
+                        $referenceImage = $request['reference_image'];
+
+                        if (
+                            isset($_FILES['reference_image']) &&
+                            $_FILES['reference_image']['error'] === UPLOAD_ERR_OK
+                        ) {
+
+                            $upload = uploadImage(
+                                $_FILES['reference_image'],
+                                CUSTOM_IMAGE_PATH,
+                                'custom_'
+                            );
+
+                            if ($upload['success']) {
+                                $referenceImage = $upload['filename'];
+                            } else {
+                                $errors[] = $upload['error'];
+                            }
+                        }
+
+                        if (empty($errors)) {
+
+                            $imageSQL = $referenceImage
+                                ? "'" . mysqli_real_escape_string($conn, $referenceImage) . "'"
+                                : "NULL";
+
+                            $sql = "UPDATE custom_crochet_requests SET
+                                    product_type = '$productType',
+                                    color = '$color',
+                                    size = '$size',
+                                    quantity = $quantity,
+                                    budget = $budget,
+                                    reference_image = $imageSQL,
+                                    notes = '$notes'
+                                    WHERE request_id = $requestId
+                                    AND user_id = $userId
+                                    AND status = 'pending'
+                                    AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)";
+
+                            if (mysqli_query($conn, $sql) &&
+                                mysqli_affected_rows($conn) >= 0) {
+
+                                // Remove old image if replaced
+                                if (
+                                    $referenceImage !== $request['reference_image'] &&
+                                    !empty($request['reference_image'])
+                                ) {
+
+                                    $oldFile = rtrim(CUSTOM_IMAGE_PATH, '/\\')
+                                        . DIRECTORY_SEPARATOR
+                                        . basename($request['reference_image']);
+
+                                    if (file_exists($oldFile)) {
+                                        unlink($oldFile);
+                                    }
+                                }
+
+                                $success = 'Your custom request has been updated!';
+
+                            } else {
+                                $errors[] = 'Failed to update request.';
+                            }
+                        }
+                    }
+                }
             }
+
         }
 
-        if (empty($errors)) {
+        // SUBMIT NEW REQUEST (EXISTING FUNCTIONALITY)
+        else {
 
-            $userId = (int)getCurrentUserId();
+            $productType = $_POST['product_type'] ?? '';
+            $color = $_POST['color'] ?? '';
+            $size = $_POST['size'] ?? '';
+            $quantity = max(1, intval($_POST['quantity'] ?? 1));
+            $budget = floatval($_POST['budget'] ?? 0);
+            $notes = sanitize($_POST['notes'] ?? '');
 
-            // Escape string values before putting them into SQL
-            $productType = mysqli_real_escape_string($conn, $productType);
-            $color = mysqli_real_escape_string($conn, $color);
-            $size = mysqli_real_escape_string($conn, $size);
-            $quantity = (int)$quantity;
-            $budget = (float)$budget;
-            $referenceImage = $referenceImage !== null
-                ? mysqli_real_escape_string($conn, $referenceImage)
-                : '';
-            $notes = mysqli_real_escape_string($conn, $notes);
+            if (empty($productType)) $errors[] = 'Please select a product type.';
+            if (empty($color)) $errors[] = 'Please select a color.';
+            if (empty($size)) $errors[] = 'Please select a size.';
+            if ($budget <= 0) $errors[] = 'Please enter a valid budget.';
 
-            $sql = "INSERT INTO custom_crochet_requests
-                    (user_id, product_type, color, size, quantity, budget, reference_image, notes, status)
-                    VALUES
-                    ($userId, '$productType', '$color', '$size', $quantity, $budget,
-                    " . ($referenceImage !== '' ? "'$referenceImage'" : "NULL") . ",
-                    '$notes', 'pending')";
+            $referenceImage = null;
 
-            if (mysqli_query($conn, $sql)) {
+            if (
+                isset($_FILES['reference_image']) &&
+                $_FILES['reference_image']['error'] === UPLOAD_ERR_OK
+            ) {
 
-                $success = 'Your custom crochet request has been submitted! We will review it and get back to you soon.';
+                $upload = uploadImage(
+                    $_FILES['reference_image'],
+                    CUSTOM_IMAGE_PATH,
+                    'custom_'
+                );
 
-                // Clear form
-                $_POST = [];
+                if ($upload['success']) {
+                    $referenceImage = $upload['filename'];
+                } else {
+                    $errors[] = $upload['error'];
+                }
+            }
 
-            } else {
+            if (empty($errors)) {
 
-                $errors[] = 'Failed to submit request. Please try again.';
-                error_log("Custom request error: " . mysqli_error($conn));
+                $productType = mysqli_real_escape_string($conn, $productType);
+                $color = mysqli_real_escape_string($conn, $color);
+                $size = mysqli_real_escape_string($conn, $size);
+                $notes = mysqli_real_escape_string($conn, $notes);
+
+                $imageSQL = $referenceImage
+                    ? "'" . mysqli_real_escape_string($conn, $referenceImage) . "'"
+                    : "NULL";
+
+                $sql = "INSERT INTO custom_crochet_requests
+                        (user_id, product_type, color, size, quantity,
+                         budget, reference_image, notes, status)
+                        VALUES
+                        ($userId, '$productType', '$color', '$size',
+                         $quantity, $budget, $imageSQL, '$notes', 'pending')";
+
+                if (mysqli_query($conn, $sql)) {
+
+                    $success = 'Your custom crochet request has been submitted!';
+
+                    $_POST = [];
+
+                } else {
+
+                    $errors[] = 'Failed to submit request. Please try again.';
+                    error_log("Custom request error: " . mysqli_error($conn));
+                }
             }
         }
     }
 }
+
+
 
 // Get user's custom requests
 $userRequests = [];
@@ -134,19 +304,29 @@ require_once __DIR__ . '/../includes/header.php';
             <h1>Custom Crochet Designer</h1>
             <p>Can't find what you are looking for? Design and share your envision with the custom crochet designer. Choose the type, colors, and size accordingly</p>
         </div>
-        <?php if(!empty($errors)): ?>
-        <div class="flash-message-error" style = "max-width:700px; margin:0 auto 20px; position: static;">
-            <i class="fas fa-exclamation-circle"></i>
-            <span><?php echo implode('<br>', array_map('htmlspecialchars', $errors)); ?></span>
-        </div>
+        <?php if (!empty($errors)): ?>
+            <div class="popup-overlay" id="messagePopup">
+                <div class="popup-box error-popup">
+                    <button class="popup-close" onclick="closePopup()">&times;</button>
+                    <i class="fas fa-exclamation-circle popup-icon"></i>
+                    <h3>Request Failed</h3>
+                    <p><?php echo implode('<br>', array_map('htmlspecialchars', $errors)); ?></p>
+                    <button class="popup-ok" onclick="closePopup()">OK</button>
+                </div>
+            </div>
         <?php endif; ?>
 
-        <?php if ($success): ?>
-        <div class="flash-message success" style="max-width: 700px; margin: 0 auto 20px; position: static;">
-            <i class="fas fa-check-circle"></i>
-            <span><?php echo htmlspecialchars($success); ?></span>
+    <?php if ($success): ?>
+        <div class="popup-overlay" id="messagePopup">
+            <div class="popup-box success-popup">
+                <button class="popup-close" onclick="closePopup()">&times;</button>
+                <i class="fas fa-check-circle popup-icon"></i>
+                <h3>Request Submitted!</h3>
+                <p><?php echo htmlspecialchars($success); ?></p>
+                <button class="popup-ok" onclick="closePopup()">OK</button>
+            </div>
         </div>
-        <?php endif; ?>
+    <?php endif; ?>
         <form method="POST" action="" enctype="multipart/form-data" class="designer-form custom-designer-form">
             <?php echo csrfField(); ?>
 
@@ -251,8 +431,9 @@ require_once __DIR__ . '/../includes/header.php';
                     <div class="request-info">
                         <h4><?php echo ucfirst($request['product_type']); ?> - <?php echo htmlspecialchars($request['color']); ?></h4>
                         <div class="request-meta">
-                            <span><i class="fas fa-ruler"></i> <?php echo htmlspecialchars($request['size']); ?></span>
-                            <span><i class="fas fa-sort-numeric-up"></i> Qty: <?php echo $request['quantity']; ?></span>
+                            <span>Size: <?php echo htmlspecialchars($request['size']); ?></span>
+                            <span> Qty: <?php echo $request['quantity']; ?></span>
+                            <!-- <i class="fas fa-sort-numeric-up"></i> -->
                             <span><i class="fas fa-calendar"></i> <?php echo date('M d, Y', strtotime($request['created_at'])); ?></span>
                         </div>
                         <?php if ($request['notes']): ?>
@@ -275,6 +456,176 @@ require_once __DIR__ . '/../includes/header.php';
                             <?php endif; ?>
                         </div>
                     </div>
+                    
+                <?php
+                $canManageRequest =
+                    $request['status'] === 'pending' &&
+                    strtotime($request['created_at']) >= time() - 86400 &&
+                    strtotime($request['created_at']) <= time();
+                ?>
+
+                <div style="margin-top: 15px;">
+
+                    <?php if ($canManageRequest): ?>
+
+                        <!-- Edit Request Form -->
+                        <details style="margin-bottom: 10px;">
+
+                            <summary class="btn btn-outline"
+                                    style="cursor: pointer; display: inline-block;">
+
+                                <i class="fas fa-edit"></i> Edit Request
+
+                            </summary>
+
+                            <form method="POST" enctype="multipart/form-data"
+                                style="margin-top: 15px; padding: 20px;
+                                        background: #fff8fc; border-radius: 12px;">
+
+                                <?php echo csrfField(); ?>
+
+                                <input type="hidden" name="request_id"
+                                    value="<?php echo (int)$request['request_id']; ?>">
+
+                                <div class="form-group">
+                                    <label>Product Type</label>
+
+                                    <select name="product_type" required>
+                                        <?php foreach ($productTypes as $type): ?>
+                                            <option value="<?php echo htmlspecialchars($type['value']); ?>"
+                                                <?php echo $request['product_type'] === $type['value'] ? 'selected' : ''; ?>>
+                                                <?php echo htmlspecialchars($type['label']); ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+
+                                <div class="form-group">
+                                    <label>Color</label>
+
+                                    <select name="color" required>
+                                        <?php foreach ($yarnColors as $yarnColor): ?>
+                                            <option value="<?php echo htmlspecialchars($yarnColor['value']); ?>"
+                                                <?php echo $request['color'] === $yarnColor['value'] ? 'selected' : ''; ?>>
+                                                <?php echo htmlspecialchars($yarnColor['name']); ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+
+                                <div class="form-group">
+                                    <label>Size</label>
+
+                                    <select name="size" required>
+                                        <?php foreach ($sizes as $sizeOption): ?>
+                                            <option value="<?php echo htmlspecialchars($sizeOption['value']); ?>"
+                                                <?php echo $request['size'] === $sizeOption['value'] ? 'selected' : ''; ?>>
+                                                <?php echo htmlspecialchars($sizeOption['label']); ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+
+                                <div class="form-row">
+
+                                    <div class="form-group">
+                                        <label>Quantity</label>
+
+                                        <input type="number" name="quantity"
+                                            min="1" max="50"
+                                            value="<?php echo (int)$request['quantity']; ?>"
+                                            required>
+                                    </div>
+
+                                    <div class="form-group">
+                                        <label>Budget (₹)</label>
+
+                                        <input type="number" name="budget"
+                                            min="50" step="0.01"
+                                            value="<?php echo htmlspecialchars($request['budget']); ?>"
+                                            required>
+                                    </div>
+
+                                </div>
+
+                                <div class="form-group">
+                                    <label>Reference Image</label>
+
+                                    <?php if (!empty($request['reference_image'])): ?>
+
+                                        <div style="margin-bottom: 10px;">
+                                            <img
+                                                src="<?php echo ASSETS_URL; ?>/images/custom/<?php echo rawurlencode(basename($request['reference_image'])); ?>"
+                                                alt="Reference image"
+                                                style="width: 100px; height: 100px;
+                                                    object-fit: cover; border-radius: 8px;">
+                                        </div>
+
+                                        <small>Upload another image to replace the current one.</small>
+
+                                    <?php endif; ?>
+
+                                    <input type="file" name="reference_image"
+                                        accept="image/*">
+                                </div>
+
+                                <div class="form-group">
+                                    <label>Additional Notes</label>
+
+                                    <textarea name="notes" rows="3"><?php echo htmlspecialchars($request['notes']); ?></textarea>
+                                </div>
+
+                                <button type="submit" name="edit_request"
+                                        value="1" class="btn btn-primary">
+
+                                    <i class="fas fa-save"></i> Save Changes
+
+                                </button>
+
+                            </form>
+
+                        </details>
+
+                        <!-- Delete Request Form -->
+                        <form method="POST"
+                            onsubmit="return confirm('Are you sure you want to delete this custom request?');">
+
+                            <?php echo csrfField(); ?>
+
+                            <input type="hidden" name="request_id"
+                                value="<?php echo (int)$request['request_id']; ?>">
+
+                            <button type="submit" name="delete_request"
+                                    value="1" class="btn btn-danger">
+
+                                <i class="fas fa-trash"></i> Delete Request
+
+                            </button>
+
+                        </form>
+
+                        <small style="display: block; color: #888; margin-top: 8px;">
+                            <i class="fas fa-clock"></i>
+                            You can edit or delete this request within 24 hours of submission.
+                        </small>
+
+                    <?php else: ?>
+
+                        <p style="color: #999; font-size: 0.85rem; margin-top: 10px;">
+                            <i class="fas fa-lock"></i>
+
+                            <?php if ($request['status'] !== 'pending'): ?>
+                                This request is being processed or has already been reviewed.
+                            <?php else: ?>
+                                The 24-hour editing period has expired.
+                            <?php endif; ?>
+
+                        </p>
+
+                    <?php endif; ?>
+
+                </div>
+
                 </div>
                 <?php endforeach; ?>
             </div>
@@ -339,6 +690,22 @@ function selectSize(element) {
     // Store selected value
     document.getElementById('sizeInput').value = element.dataset.size;
 }
+function closePopup() {
+    const popup = document.getElementById('messagePopup');
+
+    if (popup) {
+        popup.style.display = 'none';
+    }
+}
+
+// Close popup when clicking outside the popup box
+document.addEventListener('click', function(event) {
+    const popup = document.getElementById('messagePopup');
+
+    if (popup && event.target === popup) {
+        closePopup();
+    }
+});
 </script>
 
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>
