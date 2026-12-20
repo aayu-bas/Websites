@@ -10,33 +10,65 @@ $errors = [];
 $success = '';
 
 // Handle Delete
-
 if (isset($_GET['delete'])) {
-
     $productId = (int)$_GET['delete'];
 
-    // Get product images first
-    $sql = "SELECT image_path FROM product_images WHERE product_id = $productId";
+    // Deactivate product instead of permanently deleting the product
+    $sql = "UPDATE products SET is_active = 0 WHERE product_id = $productId";
 
-    $result = mysqli_query($conn, $sql);
-
-    if ($result) {
-
-        while ($img = mysqli_fetch_assoc($result)) {
-
-            deleteImage($img['image_path'], PRODUCT_IMAGE_PATH);
-        }
+    if (mysqli_query($conn, $sql)) {
+        setFlashMessage('success', 'Product deleted successfully!');
+    } else {
+        setFlashMessage('error', 'Failed to delete product.');
+        error_log("Product delete error: " . mysqli_error($conn));
     }
-
-    // Delete product
-    $sql = "DELETE FROM products WHERE product_id = $productId";
-
-    mysqli_query($conn, $sql);
-
-    setFlashMessage('success','Product deleted successfully!');
 
     redirect(ADMIN_URL . '/products.php');
 }
+
+
+// Handle Product Image Delete
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_image'])) {
+
+    if (!verifyCSRFToken($_POST[CSRF_TOKEN_NAME] ?? '')) {
+        setFlashMessage('error', 'Invalid request.');
+        redirect(ADMIN_URL . '/products.php');
+    }
+
+    $productId = (int)($_POST['product_id'] ?? 0);
+    $imagePath = basename($_POST['image_path'] ?? '');
+
+    if ($productId > 0 && !empty($imagePath)) {
+
+        $imagePathSQL = mysqli_real_escape_string($conn, $imagePath);
+
+        // Delete image record from database
+        $sql = "DELETE FROM product_images
+                WHERE product_id = $productId
+                AND image_path = '$imagePathSQL'";
+
+        if (mysqli_query($conn, $sql) && mysqli_affected_rows($conn) > 0) {
+
+            // Delete actual image file
+            $filePath = rtrim(PRODUCT_IMAGE_PATH, '/\\') . DIRECTORY_SEPARATOR . $imagePath;
+
+            if (file_exists($filePath)) {
+                unlink($filePath);
+            }
+
+            setFlashMessage('success', 'Product image deleted successfully!');
+
+        } else {
+            setFlashMessage('error', 'Failed to delete product image.');
+        }
+
+    } else {
+        setFlashMessage('error', 'Invalid image.');
+    }
+
+    redirect(ADMIN_URL . '/products.php?action=edit&id=' . $productId);
+}
+
 
 // Handle Create / Update
 
@@ -162,29 +194,67 @@ if (
                     error_log("Product creation error: " .mysqli_error($conn));
                 }
             }
-            // Handle Product Image Upload
-            if (empty($errors) && isset($_FILES['product_image']) && $_FILES['product_image']['error'] === UPLOAD_ERR_OK) {
+            
+// Handle Multiple Product Image Upload
+if (
+    empty($errors) &&
+    isset($_FILES['product_images']) &&
+    !empty($_FILES['product_images']['name'][0])
+) {
 
-                $upload = uploadImage($_FILES['product_image'],PRODUCT_IMAGE_PATH, 'prod_');
+    $totalImages = count($_FILES['product_images']['name']);
 
-                if ($upload['success']) {
+    // Make new first image the primary image
+    mysqli_query($conn,
+        "UPDATE product_images SET is_primary = 0
+         WHERE product_id = $productId"
+    );
 
-                    // Remove old primary image
-                    $sql = "UPDATE product_images SET is_primary = 0 WHERE product_id = $productId";
+    for ($i = 0; $i < $totalImages; $i++) {
 
-                    mysqli_query($conn, $sql);
+        $imageFile = [
+            'name' => $_FILES['product_images']['name'][$i],
+            'type' => $_FILES['product_images']['type'][$i],
+            'tmp_name' => $_FILES['product_images']['tmp_name'][$i],
+            'error' => $_FILES['product_images']['error'][$i],
+            'size' => $_FILES['product_images']['size'][$i]
+        ];
 
-                    // Insert new primary image
-                    $imagePath = mysqli_real_escape_string($conn,$upload['filename']);
+        if ($imageFile['error'] !== UPLOAD_ERR_OK) {
+            $errors[] = 'Failed to upload one of the images.';
+            continue;
+        }
 
-                    $imageAlt = mysqli_real_escape_string(
-                        $conn, $productName);
+        $upload = uploadImage(
+            $imageFile,
+            PRODUCT_IMAGE_PATH,
+            'prod_'
+        );
 
-                    $sql = "INSERT INTO product_images(product_id,image_path,is_primary, alt_text)
-                            VALUES($productId,'$imagePath',1,'$imageAlt')";
-                    mysqli_query($conn, $sql);
-                }
+        if ($upload['success']) {
+
+            $imagePath = mysqli_real_escape_string($conn,$upload['filename']);
+
+            $imageAlt = mysqli_real_escape_string( $conn, $productName);
+
+            // First uploaded image becomes primary
+            $isPrimary = ($i === 0) ? 1 : 0;
+
+            $sql = "INSERT INTO product_images
+                    (product_id, image_path, is_primary, alt_text)
+                    VALUES
+                    ($productId, '$imagePath', $isPrimary, '$imageAlt')";
+
+            if (!mysqli_query($conn, $sql)) {
+                $errors[] = 'Failed to save an image.';
             }
+
+        } else {
+            $errors[] = $upload['message'] ?? 'Image upload failed.';
+        }
+    }
+}
+
             // Redirect after successful operation
 
             if (empty($errors)) {
@@ -216,6 +286,48 @@ if ($action === 'edit' &&isset($_GET['id'])) {
         $editProduct = mysqli_fetch_assoc($result);
     }
 }
+
+
+// Get all images for Edit Product
+$editImages = [];
+
+if ($action === 'edit' && isset($_GET['id'])) {
+
+    $editId = (int)$_GET['id'];
+
+    $sql = "SELECT * FROM product_images
+            WHERE product_id = $editId
+            ORDER BY is_primary DESC";
+
+    $result = mysqli_query($conn, $sql);
+
+    if ($result) {
+        while ($row = mysqli_fetch_assoc($result)) {
+            $editImages[] = $row;
+        }
+    }
+}
+
+// Get all images for Edit Product
+$editImages = [];
+
+if ($action === 'edit' && isset($_GET['id'])) {
+
+    $editId = (int)$_GET['id'];
+
+    $sql = "SELECT * FROM product_images
+            WHERE product_id = $editId
+            ORDER BY is_primary DESC";
+
+    $result = mysqli_query($conn, $sql);
+
+    if ($result) {
+        while ($row = mysqli_fetch_assoc($result)) {
+            $editImages[] = $row;
+        }
+    }
+}
+
 
 // List Products
 
@@ -359,8 +471,11 @@ require_once __DIR__ . '/includes/header.php';
 
     <div class="form-row">
         <div class="form-group">
-            <label>Dimensions</label>
-            <input type="text" name="dimensions" value="<?php echo htmlspecialchars($editProduct['dimensions'] ?? ''); ?>">
+            <label>Dimensions (cm)</label>
+            <input type="text" 
+            name="dimensions" 
+            value="<?php echo htmlspecialchars($editProduct['dimensions'] ?? ''); ?>"
+            placeholder="e.g., 30 x 20 x 15">
         </div>
         <div class="form-group">
             <label>Care Instructions</label>
@@ -400,22 +515,82 @@ require_once __DIR__ . '/includes/header.php';
     </div>
 
 
-    <div class="form-group">
-        <label>Product Image</label>
-        <?php if ($editProduct && !empty($editProduct['primary_image'])): ?>
-        <div class="image-preview">
-            <img src="<?php echo ASSETS_URL; ?>/images/products/<?php echo $editProduct['primary_image']; ?>" alt="Current Image">
-        </div>
-        <?php endif; ?>
-        <input type="file" name="product_image" accept="image/*" class="image-upload-input" data-preview="imagePreview">
-    </div>
+    
+<div class="form-group">
+    <label>Product Images</label>
 
-    <div style="display: flex; gap: 15px;">
-        <button type="submit" class="btn btn-primary">
-            <i class="fas fa-save"></i> <?php echo $action === 'edit' ? 'Update' : 'Create'; ?> Product
-        </button>
-        <a href="products.php" class="btn btn-outline">Cancel</a>
-    </div>
+    <?php if (!empty($editImages)): ?>
+
+        <p style="margin-bottom: 12px; color: #888;">
+            Uploaded Images (<?php echo count($editImages); ?>)
+        </p>
+
+        <div style="display: flex; flex-wrap: wrap; gap: 15px; margin-bottom: 20px;">
+
+            <?php foreach ($editImages as $image): ?>
+
+                <div style="width: 130px; position: relative;border: 1px solid #ddd; padding: 8px;border-radius: 8px;">
+
+                    <img
+                        src="<?php echo ASSETS_URL; ?>/images/products/<?php echo htmlspecialchars($image['image_path']); ?>"
+                        alt="<?php echo htmlspecialchars($image['alt_text'] ?? 'Product image'); ?>"
+                        style="width: 100%; height: 110px;object-fit: cover; border-radius: 5px;"
+                    >
+
+                    <?php if ($image['is_primary']): ?>
+                        <span style="display: block; color: #8d6cf7;
+                                     font-size: 12px; margin-top: 5px;">
+                            <i class="fas fa-star"></i> Primary Image
+                        </span>
+                    <?php else: ?>
+                        <span style="display: block; font-size: 12px;
+                                     color: #888; margin-top: 5px;">
+                            Additional Image
+                        </span>
+                    <?php endif; ?>
+
+                    
+                    <input type="hidden" name="product_id"
+                        value="<?php echo $editProduct['product_id']; ?>">
+
+                    <input type="hidden" name="image_path"
+                        value="<?php echo htmlspecialchars($image['image_path']); ?>">
+
+                    <button type="submit" name="delete_image"
+                            value="1"
+                            class="btn btn-small btn-danger"
+                            style="width: 100%;"
+                            onclick="return confirm('Are you sure you want to delete this image?');">
+
+                        
+                        <i class="fas fa-trash"></i> Delete
+
+                    </button>
+
+                </div>
+
+            <?php endforeach; ?>
+
+        </div>
+
+    <?php else: ?>
+
+        <p style="color: #999; margin-bottom: 12px;">
+            No images uploaded yet.
+        </p>
+
+    <?php endif; ?>
+
+    <label>Upload New Images</label>
+
+    <input type="file" name="product_images[]" accept="image/*" multiple class="image-upload-input">
+
+    <small style="color: #999;">
+        You can select multiple images at once.
+    </small>
+
+</div>
+
 </form>
 
 <?php else: ?>
