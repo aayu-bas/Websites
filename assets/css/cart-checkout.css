@@ -42,6 +42,14 @@
     align-items: center;
 }
 
+.stock-error {
+    display: inline-block;
+    color: #dc3545;
+    font-size: 0.8rem;
+    font-weight: 400;
+    margin-left: 8px;
+}
+
 .cart-item:last-child {
     border-bottom: none;
 }
@@ -71,7 +79,7 @@
     font-size: 0.8rem;
     color: var(--color-purple);
     text-transform: uppercase;
-    font-weight: 600;
+    font-weight: 400;
     margin-bottom: 10px;
 }
 
@@ -81,7 +89,7 @@
 
 .cart-item-price .price {
     font-size: 1.2rem;
-    font-weight: 700;
+    font-weight: 400;
     color: var(--color-green);
 }
 
@@ -157,7 +165,7 @@
 
 .summary-row.total {
     font-size: 1.2rem;
-    font-weight: 700;
+    font-weight: 400;
     color: var(--color-dark-brown);
     padding-top: 15px;
     border-top: 2px solid var(--color-beige);
@@ -253,7 +261,7 @@
 
 .address-card .phone {
     margin-top: 8px;
-    font-weight: 600;
+    font-weight: 400;
     color: var(--color-brown);
 }
 
@@ -266,7 +274,7 @@
     border: 2px dashed var(--color-beige);
     border-radius: var(--radius-md);
     color: var(--color-purple);
-    font-weight: 600;
+    font-weight: 400;
     transition: all 0.3s ease;
 }
 
@@ -314,7 +322,7 @@
 }
 
 .payment-method span {
-    font-weight: 600;
+    font-weight: 400;
     color: var(--color-dark-brown);
 }
 
@@ -353,7 +361,7 @@
 }
 
 .order-item-price {
-    font-weight: 700;
+    font-weight: 400;
     color: var(--color-green);
 }
 
@@ -420,7 +428,7 @@
     padding: 5px 15px;
     border-radius: var(--radius-full);
     font-size: 0.8rem;
-    font-weight: 600;
+    font-weight: 400;
     text-transform: uppercase;
 }
 
@@ -453,7 +461,7 @@
 
 .order-total {
     font-size: 1.1rem;
-    font-weight: 700;
+    font-weight: 400;
     color: var(--color-dark-brown);
 }
 

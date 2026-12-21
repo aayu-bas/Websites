@@ -36,6 +36,15 @@ if ($result) {
     }
 }
 
+$hasUnavailableItem = false;
+
+foreach ($cartItems as $item) {
+    if ($item['stock_quantity'] <= 0 || $item['quantity'] > $item['stock_quantity']) {
+        $hasUnavailableItem = true;
+        break;
+    }
+}
+
 // Calculate totals
 $subtotal = 0;
 $discount = 0;
@@ -77,11 +86,36 @@ require_once __DIR__ . '/../includes/header.php';
                     <div class="cart-item-details">
                         <span class="category"><?php echo htmlspecialchars($item['category_name']); ?></span>
                         <h3><a href="product.php?slug=<?php echo $item['slug']; ?>"><?php echo htmlspecialchars($item['product_name']); ?></a></h3>
+                        
+                        <?php if ($item['stock_quantity'] <= 0): ?>
+                            <div class="stock-warning">
+                                <i class="fas fa-exclamation-circle"></i> Out of Stock
+                            </div>
+                        <?php elseif ($item['quantity'] > $item['stock_quantity']): ?>
+                            <div class="stock-warning">
+                                <i class="fas fa-exclamation-circle"></i>
+                                Only <?php echo $item['stock_quantity']; ?> available. Please reduce the quantity.
+                            </div>
+                        <?php endif; ?>
+
+
                         <div class="cart-item-actions">
                             <div class="quantity-control">
-                                <button type="button" class="qty-minus"><i class="fas fa-minus"></i></button>
-                                <input type="number" value="<?php echo $item['quantity']; ?>" min="1" max="<?php echo $item['stock_quantity']; ?>" data-item-id="<?php echo $item['cart_item_id']; ?>">
-                                <button type="button" class="qty-plus"><i class="fas fa-plus"></i></button>
+
+                                <button type="button" class="qty-minus"
+                                    <?php echo $item['stock_quantity'] <= 0 ? 'disabled' : ''; ?>>
+                                    <i class="fas fa-minus"></i>
+                                </button>
+
+                                <input type="number" value="<?php echo $item['quantity']; ?>" min="1" max="<?php echo $item['stock_quantity']; ?>" data-item-id="<?php echo $item['cart_item_id']; ?>"
+                                    data-max="<?php echo $item['stock_quantity']; ?>"
+                                    <?php echo $item['stock_quantity'] <= 0 ? 'disabled' : ''; ?>>
+
+                                <button type="button" class="qty-plus"
+                                    <?php echo ($item['stock_quantity'] <= 0 || $item['quantity'] >= $item['stock_quantity']) ? 'disabled' : ''; ?>>
+                                    <i class="fas fa-plus"></i>
+                                </button>
+
                             </div>
                             <a href="#" class="remove-btn remove-cart-item" data-item-id="<?php echo $item['cart_item_id']; ?>">
                                 <i class="fas fa-trash"></i> Remove
@@ -129,9 +163,19 @@ require_once __DIR__ . '/../includes/header.php';
                 </p>
                 <?php endif; ?>
 
+                <?php if ($hasUnavailableItem): ?>
+                <button type="button" class="btn btn-primary btn-large" disabled>
+                    <i class="fas fa-exclamation-circle"></i> Update Cart to Checkout
+                </button>
+
+                <p class="stock-warning" style="font-size: 0.85rem; color: var(--color-gray); margin-top: 10px;">
+                    Please update the unavailable items before proceeding to checkout.
+                </p>
+            <?php else: ?>
                 <a href="checkout.php" class="btn btn-primary btn-large">
                     <i class="fas fa-credit-card"></i> Proceed to Checkout
                 </a>
+            <?php endif; ?>
 
                 <a href="shop.php" class="btn btn-outline" style="width: 100%; margin-top: 10px;">
                     <i class="fas fa-arrow-left"></i> Continue Shopping
