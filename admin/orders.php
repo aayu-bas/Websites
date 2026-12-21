@@ -6,33 +6,151 @@ require_once __DIR__ . '/../config/config.php';
 
 $action = $_GET['action'] ?? 'list';
 
-// Handle status update
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['admin_cancel_order'])) {
+
+    $orderId = (int)($_POST['order_id'] ?? 0);
+    $reason = trim($_POST['cancellation_reason'] ?? '');
+
+    if (!$orderId) {
+        setFlashMessage('error', 'Invalid order.');
+        redirect(ADMIN_URL . '/orders.php');
+    }
+
+    if (empty($reason)) {
+        setFlashMessage('error', 'Please provide a cancellation reason.');
+        redirect(
+            ADMIN_URL . '/orders.php?action=view&id=' . $orderId
+        );
+    }
+
+    $reason = mysqli_real_escape_string($conn, $reason);
+
+    // Start transaction
+    mysqli_begin_transaction($conn);
+
+    try {
+        $orderSql = "SELECT order_id, order_number, status FROM orders WHERE order_id = $orderId
+            LIMIT 1 FOR UPDATE";
+
+        $orderResult = mysqli_query($conn, $orderSql);
+
+        if (!$orderResult || mysqli_num_rows($orderResult) === 0) {
+            throw new Exception('Order not found.');
+        }
+
+        $order = mysqli_fetch_assoc($orderResult);
+
+        $currentStatus = strtolower($order['status']);
+
+        /*Prevent cancelling an already cancelled/delivered order*/
+        if ($currentStatus === 'cancelled') {
+            throw new Exception('This order has already been cancelled.');
+        }
+
+        if ($currentStatus === 'delivered') {
+            throw new Exception('A delivered order cannot be cancelled.');
+        }
+
+        /*Get order items*/
+        $itemsSql = " SELECT product_id, quantity FROM order_items WHERE order_id = $orderId FOR UPDATE";
+
+        $itemsResult = mysqli_query($conn, $itemsSql);
+
+        if (!$itemsResult) {
+            throw new Exception('Unable to retrieve order items.');
+        }
+
+        /*Restore product stock*/
+        while ($item = mysqli_fetch_assoc($itemsResult)) {
+
+            $productId = (int)$item['product_id'];
+            $quantity = (int)$item['quantity'];
+
+            if ($productId <= 0 || $quantity <= 0) {
+                continue;
+            }
+
+            $restoreStockSql = " UPDATE products SET stock_quantity = stock_quantity + $quantity WHERE product_id = $productId";
+
+            if (!mysqli_query($conn, $restoreStockSql)) {
+                throw new Exception('Unable to restore product stock.');
+            }
+        }
+        $cancelSql = " UPDATE orders SET
+                status = 'cancelled',
+                cancelled_at = NOW(),
+                cancellation_reason = '$reason',
+                cancelled_by = 'admin',
+                updated_at = NOW()
+            WHERE order_id = $orderId
+        ";
+
+        if (!mysqli_query($conn, $cancelSql)) {
+            throw new Exception('Unable to cancel the order.');
+        }
+
+        mysqli_commit($conn);
+
+        setFlashMessage(
+            'success',
+            'Order #' . $order['order_number'] .
+            ' has been cancelled and stock has been restored.'
+        );
+
+    } catch (Exception $e) {
+
+        mysqli_rollback($conn);
+
+        error_log(
+            'Admin order cancellation error: ' . $e->getMessage()
+        );
+
+        setFlashMessage(
+            'error',
+            $e->getMessage()
+        );
+    }
+
+    redirect(
+        ADMIN_URL . '/orders.php?action=view&id=' . $orderId
+    );
+}
 
 if (isset($_GET['update_status']) && isset($_GET['id'])) {
 
-    $orderId = intval($_GET['id']);
+    $orderId = (int)$_GET['id'];
     $newStatus = $_GET['status'] ?? '';
 
-    // Allow only valid statuses
-    if (in_array($newStatus, ['pending', 'processing', 'shipped', 'delivered', 'cancelled'])) {
+    if ($newStatus === 'cancelled') {
 
-        // Escape status
-        $newStatus = mysqli_real_escape_string($conn, $newStatus);
+        setFlashMessage(
+            'error',
+            'Please use the cancellation form to cancel an order and provide a reason.'
+        );
 
-        $updateSql = "UPDATE orders SET status = '$newStatus' WHERE order_id = $orderId";
+        redirect(
+            ADMIN_URL . '/orders.php?action=view&id=' . $orderId
+        );
+    }
+
+    /* Allow only valid normal statuses*/
+    if (in_array($newStatus,['pending', 'processing', 'shipped', 'delivered'],true)) {
+
+        $newStatus = mysqli_real_escape_string($conn,$newStatus);
+
+        $updateSql = "UPDATE orders SET status = '$newStatus', updated_at = NOW() WHERE order_id = $orderId";
 
         mysqli_query($conn, $updateSql);
 
-        // Update payment status if delivered
+        /*Update payment status if delivered*/
         if ($newStatus === 'delivered') {
 
-            $paymentSql = "UPDATE orders SET payment_status = 'paid' WHERE order_id = $orderId
-            ";
+            $paymentSql = " UPDATE orders SET payment_status = 'paid' WHERE order_id = $orderId";
 
             mysqli_query($conn, $paymentSql);
         }
 
-        setFlashMessage('success', 'Order status updated to ' . ucfirst($newStatus) . '!');
+        setFlashMessage('success','Order status updated to ' .ucfirst($newStatus) .'!');
     }
 
     redirect(ADMIN_URL . '/orders.php');
@@ -209,19 +327,42 @@ require_once __DIR__ . '/includes/header.php';
             </table>
         </div>
 
-        <div class="admin-table-wrapper">
+        <div class="admin-table-wrapper" style="margin-bottom: 25px;">
             <div style="padding: 20px; border-bottom: 1px solid #f0f0f0;">
-                <h3 style="font-size: 1.1rem; color: var(--color-dark-brown);">Update Status</h3>
+                <h3 style="font-size: 1.1rem; color: var(--color-dark-brown); margin: 0;">Update Status</h3>
             </div>
-            <div style="padding: 20px; display: flex; gap: 10px; flex-wrap: wrap;">
-                <?php $statuses = ['pending', 'processing', 'shipped', 'delivered', 'cancelled']; ?>
-                <?php foreach ($statuses as $status): ?>
-                <a href="orders.php?update_status=1&id=<?php echo $order['order_id']; ?>&status=<?php echo $status; ?>" 
-                   class="btn btn-small <?php echo $order['status'] === $status ? 'btn-primary' : 'btn-outline'; ?>"
-                   <?php echo $order['status'] === $status ? 'style="pointer-events: none;"' : ''; ?>>
-                    <?php echo ucfirst($status); ?>
-                </a>
-                <?php endforeach; ?>
+
+            <div style="padding: 20px;">
+                <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                    <?php $statuses = ['pending', 'processing', 'shipped', 'delivered']; ?>
+                    <?php foreach ($statuses as $status): ?>
+                        <a href="orders.php?update_status=1&id=<?php echo $order['order_id']; ?>&status=<?php echo $status; ?>" class="btn btn-small <?php echo $order['status'] === $status ? 'btn-primary' : 'btn-outline'; ?>" <?php echo $order['status'] === $status ? 'style="pointer-events: none;"' : ''; ?>>
+                            <?php echo ucfirst($status); ?>
+                        </a>
+                    <?php endforeach; ?>
+                </div>
+
+                <?php if (in_array(strtolower($order['status']), ['pending', 'processing'], true)): ?>
+                    <div style="margin-top: 25px; padding-top: 20px; border-top: 1px solid #f0f0f0;">
+                        <h4 style="margin: 0 0 8px 0; color: var(--color-dark-brown); font-size: 1rem;">Cancel Order</h4>
+                        <p style="margin: 0 0 15px 0; color: var(--color-gray); font-size: 0.9rem;">Cancelling this order will restore the ordered product quantity to stock.</p>
+
+                        <form method="POST" action="orders.php?action=view&id=<?php echo $order['order_id']; ?>" style="width: 100%;">
+                            <input type="hidden" name="admin_cancel_order" value="1">
+                            <input type="hidden" name="order_id" value="<?php echo $order['order_id']; ?>">
+
+                            <div style="display: flex; flex-direction: column; gap: 10px; width: 100%;">
+                                <textarea name="cancellation_reason" rows="3" required placeholder="Enter the reason for cancelling this order..." style="width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid #ddd; border-radius: 8px; resize: vertical; font-family: inherit; font-size: 0.9rem;"></textarea>
+
+                                <div>
+                                    <button type="submit" class="btn btn-small" style="background: #dc3545; color: white; border: none; cursor: pointer;" onclick="return confirm('Are you sure you want to cancel this order? The product stock will be restored.');">
+                                        <i class="fas fa-ban"></i> Cancel Order
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                <?php endif; ?>
             </div>
         </div>
     </div>
@@ -250,6 +391,61 @@ require_once __DIR__ . '/includes/header.php';
         <div class="admin-table-wrapper" style="margin-bottom: 25px;">
             <div style="padding: 20px; border-bottom: 1px solid #f0f0f0;">
                 <h3 style="font-size: 1.1rem; color: var(--color-dark-brown);">Customer</h3>
+
+                <?php if (strtolower($order['status']) === 'cancelled'): ?>
+
+                <div class="admin-table-wrapper" style="margin-bottom: 25px;">
+                    <div style="padding: 20px; border-bottom: 1px solid #f0f0f0;">
+                        <h3 style="font-size: 1.1rem; color: var(--color-dark-brown);">
+                            <i class="fas fa-ban"></i> Cancellation Details
+                        </h3>
+                    </div>
+
+                    <div style="padding: 20px;">
+
+                        <div style="display: flex; justify-content: space-between; margin-bottom: 12px;">
+                            <span style="font-weight: 600;">Cancelled On</span>
+                            <span>
+                                <?php
+                                if (!empty($order['cancelled_at'])) {
+                                    echo date('M d, Y h:i A', strtotime($order['cancelled_at']));
+                                } else {
+                                    echo 'N/A';
+                                }
+                                ?>
+                            </span>
+                        </div>
+
+                        <div style="margin-bottom: 12px;">
+                            <div style="font-weight: 600; margin-bottom: 6px;"> Cancellation Reason</div>
+
+                            <div style=" background: #f9f9f9; padding: 12px; border-radius: 8px; color: var(--color-gray); line-height: 1.5;">
+                                <?php
+                                echo !empty($order['cancellation_reason'])
+                                    ? htmlspecialchars( $order['cancellation_reason'], ENT_QUOTES, 'UTF-8'): 'No reason provided.';
+                                ?>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; justify-content: space-between;">
+                            <span style="font-weight: 600;">Cancelled By</span>
+                            <span>
+                                <?php
+                                echo !empty($order['cancelled_by'])
+                                    ? htmlspecialchars(
+                                        ucfirst($order['cancelled_by']),
+                                        ENT_QUOTES,
+                                        'UTF-8'
+                                    )
+                                    : 'N/A';
+                                ?>
+                            </span>
+                        </div>
+
+                    </div>
+                </div>
+
+                <?php endif; ?>
             </div>
             <div style="padding: 20px;">
                 <p><strong><?php echo htmlspecialchars($order['first_name'] . ' ' . $order['last_name']); ?></strong></p>
@@ -260,7 +456,7 @@ require_once __DIR__ . '/includes/header.php';
 
         <div class="admin-table-wrapper">
             <div style="padding: 20px; border-bottom: 1px solid #f0f0f0;">
-                <h3 style="font-size: 1.1rem; color: var(--color-dark-brown);">Shipping Address</h3>
+                <h3 style="font-size: 1.1rem; color: var(--color-dark-brown);">Address</h3>
             </div>
             <div style="padding: 20px;">
                 <p><strong><?php echo htmlspecialchars($order['ship_name']); ?></strong></p>
